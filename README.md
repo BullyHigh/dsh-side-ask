@@ -4,13 +4,13 @@
 
 Ask a read-only side question about the current conversation while that
 conversation keeps working. The side question runs in its own session, shown in
-a right-sidebar tab. The tab starts on an empty page (the copied history is not
-displayed) but the model carries the whole conversation, including a turn that
-is still running, and the main composer's unsent draft comes along. Closing the
-tab stops and archives the side session.
+a right-sidebar tab. The tab opens below an inherited-history divider: the
+copied history is folded out of view (the model still carries the whole
+conversation, including a turn that is still running), and the main composer's
+unsent draft comes along. Closing the tab stops and archives the side session.
 
-A DSH plugin bundle (`dsh.bundle`) for DeepSeek Harness 0.2.2-rc.5 and newer
-0.2.x. No dependencies, no build step: the package ships the finished Host and
+A DSH plugin bundle (`dsh.bundle`) for DeepSeek Harness 0.3.0-rc.4 and newer
+0.3.x. No dependencies, no build step: the package ships the finished Host and
 browser halves.
 
 ## Install
@@ -55,21 +55,26 @@ The selection menu is the host's own Quote interaction with this plugin's
 surface drawn in front of it: quoting keeps the host's behaviour, and unloading
 the plugin restores the host's own button.
 - The right-sidebar tab hosts the ordinary conversation UI (scroll, stop,
-  permission control) with a **Read-only** badge in its tab header. It opens on
-  an empty transcript: only the turns you ask in the side session appear.
+  permission control) with a **Read-only** badge in its tab header. It opens below
+  the inherited-history divider: only the turns you ask in the side session
+  appear beneath it until you load older pages.
 - The main composer's unsent text is moved into the side composer when a new
   side question is created (text only; staged attachments stay in the main
   composer).
 - Closing the tab stops any running work in the side session and archives it
-  silently. Find archived side questions under **Show archived** in the
-  session list and unarchive one to continue.
+  silently. DSH 0.3 hides side conversations from the sidebar even under
+  **Show archived**, so a closed side ask stays on disk without a list entry
+  to reopen it.
 
 ## How it works
 
 1. The conversation is forked at its current durable tail (`ctx.sessions.fork`
-   with the latest event seq), so the side question sees history up to the
-   moment you click — including a turn that is still running. Only a
-   conversation with no durable events at all falls back to a blank session.
+   with the latest event seq and `origin: 'side'`), so the side question sees
+   history up to the moment you click — including a turn that is still running
+   — and DSH 0.3 records it as a side conversation instead of an ordinary
+   session in the sidebar. A conversation without a forkable turn (for example
+   a brand-new blank one) gets a notice to send a message first; no session is
+   created.
 2. The child is titled `Side ask · <original title>` and the Host's internal
    `/side-ask-readonly <session-id>` command appends `sandbox/mode = read-only`
    and `approval/policy = ask` to its session log.
@@ -77,11 +82,11 @@ the plugin restores the host's own button.
    and written into the child with `requestDraftInitialization`; the parent
    draft is cleared only after the tab opened, and only while it still holds the
    moved text.
-4. The tab body renders the shipped `conversation.content` factory. A scoped
-   rule hides every Turn number the fork inherited (recorded as `?quiet=<n>` on
-   the tab's resource address) plus the older-history edge, so the transcript
-   looks empty; turns created in the side session are numbered after the fork
-   and stay visible.
+4. The tab body renders the shipped `conversation.content` factory. Its retained
+   Session reference keeps the `conversation` facet, and the resource sets
+   `setInheritedHistoryFolded(true)` on that Conversation binding while the tab
+   is open (unfolding when it closes). This feeds the Chat view and folds the
+   inherited rows below DSH's inherited-history divider.
 5. Closing the tab archives the child with `stopActivity: true`. If archiving
    fails, an error notice offers **Reopen**; the parent → child mapping is
    kept so the same child comes back instead of a new fork.
@@ -92,8 +97,8 @@ so running it in an ordinary conversation changes nothing.
 
 ## Limits
 
-- The empty transcript is a display rule, not a context cut: the hidden turns
-  are still in the side session and the model can refer to and quote them.
+- Folding the inherited history is a display rule, not a context cut: the folded
+  turns are still in the side session and the model can refer to and quote them.
 - The fork captures durable events. Assistant text that is still streaming at
   the moment you click is not part of the copy until it settles.
 - Attachments staged in the main composer are not moved; only the text draft is.
@@ -104,18 +109,21 @@ so running it in an ordinary conversation changes nothing.
   (`sandbox_permissions`); `approval/policy = ask` forces that through a human
   approval.
 - Archiving is not deletion: the log, index, and spill files remain on disk.
-  Archived sessions may still appear in search with an unarchive action.
-- An archived session cannot be opened directly; unarchive it first.
-- Archiving accumulates; DSH has no bulk delete. Unarchive one at a time, or
-  remove storage files yourself (unsupported, risky).
+  DSH 0.3 hides side-origin sessions from the sidebar, including archived ones,
+  so an archived side conversation has no in-app row to reopen it.
+- An archived ordinary session cannot be opened directly; unarchive it first.
+- Archiving accumulates; DSH has no bulk delete. Archived side conversations
+  have no list row to unarchive; removing their storage files yourself is
+  unsupported and risky.
 - The tool set matches the source session (the fork reuses its preset), so web
   search, file reads, and read-only commands work; only writes are refused.
 - The fork uses the current default model, which may differ from the model the
   source session used.
 - The side session carries its own copy of the source conversation's goal, with
   automatic continuation disarmed, so it never runs extra rounds on its own.
-- Reloading the page or disabling the plugin does not archive a side ask; the
-  child stays in the list until you open it again or archive it there.
+- Reloading the page or disabling the plugin does not archive a side ask; its
+  log remains on disk, and a reload keeps the tab through the saved sidebar
+  layout.
 
 ## License
 

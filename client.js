@@ -6,10 +6,10 @@
  * carries everything the model knows, including a turn that is still running —
  * forces the child into the read-only sandbox through the Host's internal
  * command, and shows the child's ordinary Conversation in a right-sidebar tab.
- * The tab hides the inherited transcript (the side ask starts on an empty page)
- * and moves the parent composer's unsent text into the side composer. Closing
- * the tab stops and archives the child, so the side question leaves every list
- * but stays recoverable under "Show archived".
+ * On DSH 0.3 the tab keeps the Conversation facet and folds the inherited
+ * transcript natively, so the side ask starts below the inherited-history
+ * divider, and moves the parent composer's unsent text into the side composer.
+ * Closing the tab stops and archives the child.
  *
  * Everything here uses public Client services and slot props only: the tab
  * type, the resource protocol, the `sidebar.right.pane.tab` body, the tab
@@ -41,8 +41,6 @@ window.__ModuleLoader__.load({
     const ASK_SLOT = 'side.ask.conversation'
     /** Persistent parent → child mapping, so `Alt+Q` reuses an existing side ask. */
     const MAP_STORAGE_KEY = 'dsh.side-ask.mapping.v2'
-    /** Address query parameter naming the last turn inherited from the fork. */
-    const QUIET_PARAM = 'quiet'
     /** Reference source tag reported by `sessions.retainInfo`. */
     const SOURCE = 'sideAsk'
     /** At most this many notices are stacked at once. */
@@ -64,8 +62,9 @@ window.__ModuleLoader__.load({
       'toast.migration': 'Open this conversation once before asking on the side',
       'toast.sessionSwitched': 'The conversation changed, so the side question was cancelled',
       'toast.noSession': 'No conversation is open',
+      'toast.noContext': 'This conversation has no messages yet. Send one first, then ask on the side.',
       'toast.reopen': 'Reopen',
-      'toast.reopenArchived': 'The side question was archived; find it under “Show archived”.',
+      'toast.reopenArchived': 'The side question has been archived.',
       'toast.reopenSwitched': 'Switch back to that conversation to reopen the side question.',
       'selection.quote': 'Quote text',
       'selection.ask': 'Ask on the side',
@@ -89,8 +88,9 @@ window.__ModuleLoader__.load({
       'toast.migration': '请先打开一次当前对话再提问',
       'toast.sessionSwitched': '已切换对话，本次侧边提问已取消',
       'toast.noSession': '当前没有打开的对话',
+      'toast.noContext': '当前对话还没有可用的上下文，先发送一条消息再侧边提问',
       'toast.reopen': '重新打开',
-      'toast.reopenArchived': '提问已归档，可在「仅显示已归档」中找到它',
+      'toast.reopenArchived': '提问已归档',
       'toast.reopenSwitched': '切回该对话后可重新打开提问',
       'selection.quote': '引用文本',
       'selection.ask': '侧栏提问',
@@ -305,32 +305,10 @@ window.__ModuleLoader__.load({
     /**
      * Address one child Session as a sidebar resource.
      * @param {string} childId - child Session id.
-     * @param {number} quietTurn - last Turn inherited from the fork; hidden in the tab.
      * @returns {string} canonical address.
      */
-    function addressOf(childId, quietTurn) {
-      const base = `${ADDRESS_PREFIX}${encodeURIComponent(childId)}`
-      return typeof quietTurn === 'number' && Number.isSafeInteger(quietTurn) && quietTurn > 0
-        ? `${base}?${QUIET_PARAM}=${quietTurn}`
-        : base
-    }
-
-    /**
-     * The inherited Turn count recorded on one address.
-     * @param {string} value - possible resource address.
-     * @returns {number} last hidden Turn, or 0 when the address hides nothing.
-     */
-    function quietTurnOf(value) {
-      if (typeof value !== 'string') return 0
-      try {
-        const url = new URL(value)
-        const raw = url.searchParams.get(QUIET_PARAM)
-        if (raw === null) return 0
-        const turn = Number.parseInt(raw, 10)
-        return Number.isSafeInteger(turn) && turn > 0 ? turn : 0
-      } catch {
-        return 0
-      }
+    function addressOf(childId) {
+      return `${ADDRESS_PREFIX}${encodeURIComponent(childId)}`
     }
 
     /**
@@ -538,59 +516,18 @@ window.__ModuleLoader__.load({
        * The fork cut of one conversation: its latest durable event, so the child
        * inherits everything the model knows, including a turn still running.
        * @param {object} binding - the parent's retained Session binding.
-       * @returns {{atSeq: number|undefined, turn: number}} cut seq and last inherited Turn.
+       * @returns {{atSeq: number|undefined}} inclusive cut seq, or undefined when no event is loaded.
        */
       function forkBoundaryOf(binding) {
         let atSeq
-        let turn = 0
         const entries = binding.eventSource.getSnapshot().entries
         for (const entry of entries) {
           if (entry.type !== 'event') continue
           const event = entry.event
           if (event === undefined || typeof event.seq !== 'number') continue
           if (atSeq === undefined || event.seq > atSeq) atSeq = event.seq
-          const data = event.data
-          const candidate = data !== null && typeof data === 'object' ? data.turn : undefined
-          if (typeof candidate === 'number' && candidate > turn) turn = candidate
         }
-        return { atSeq, turn }
-      }
-
-      /** The last Turn that finished in one conversation, for the completed-prefix fallback. */
-      function lastCompletedTurn(binding) {
-        let turn = 0
-        for (const entry of binding.eventSource.getSnapshot().entries) {
-          if (entry.type !== 'event') continue
-          const event = entry.event
-          if (event === undefined || event.type !== 'turn/end') continue
-          const candidate = event.data === null || typeof event.data !== 'object' ? undefined : event.data.turn
-          if (typeof candidate === 'number' && candidate > turn) turn = candidate
-        }
-        return turn
-      }
-
-      /** The workspace that lists one Session, when the registry knows it. */
-      function workspaceOf(sessionId) {
-        const workspaces = ctx.get('workspaces')
-        const snapshot = workspaces === undefined ? undefined : workspaces.list.getSnapshot()
-        const items = snapshot === undefined ? undefined : snapshot.items
-        if (!Array.isArray(items)) return undefined
-        for (const item of items) {
-          if (Array.isArray(item.sessionIds) && item.sessionIds.includes(sessionId)) return item.workspaceId
-        }
-        return undefined
-      }
-
-      /** Create a blank child where a fork has nothing to copy (a brand-new conversation). */
-      function createBlankChild(sessionId, summary) {
-        const target = workspaceOf(sessionId)
-        const cwd = typeof summary.cwd === 'string' && summary.cwd !== '' ? summary.cwd : undefined
-        const preset = summary.projectionValues === undefined ? undefined : summary.projectionValues.agentPreset
-        const options = {}
-        if (target !== undefined) options.workspaceId = target
-        else if (cwd !== undefined) options.cwd = cwd
-        if (typeof preset === 'string') options.agentPreset = preset
-        return ctx.sessions.create(options)
+        return { atSeq }
       }
 
       /**
@@ -779,7 +716,7 @@ window.__ModuleLoader__.load({
 
       /**
        * Fork at the current durable tail, rename, force read-only, carry the
-       * unsent draft over, and reveal the new child on an empty page.
+       * unsent draft over, and reveal the new child in its folded side tab.
        * @param {string} sessionId - parent Session id.
        * @param {() => string|undefined} mounted - current on-screen Session reader.
        * @returns {Promise<string|undefined>} the new child id, when it is open.
@@ -792,25 +729,24 @@ window.__ModuleLoader__.load({
         }
         const binding = ctx.sessions.binding(sessionId)
         if (binding !== undefined) await waitForEntries(binding)
-        const boundary = binding === undefined ? { atSeq: undefined, turn: 0 } : forkBoundaryOf(binding)
+        const boundary = binding === undefined ? { atSeq: undefined } : forkBoundaryOf(binding)
         const input = parentInput(sessionId)
         const draft = input === undefined ? '' : input.state.getSnapshot().draft
         let childId
-        let quietTurn = boundary.turn
         try {
-          if (boundary.atSeq !== undefined) {
-            childId = await ctx.sessions.fork({ sessionId, atSeq: boundary.atSeq })
-          } else {
-            quietTurn = binding === undefined ? 0 : lastCompletedTurn(binding)
-            try {
-              childId = await ctx.sessions.fork({ sessionId })
-            } catch (error) {
-              if (forkFailureCode(error) !== 'session/fork-unavailable') throw error
-              childId = await createBlankChild(sessionId, summary)
-              quietTurn = 0
-            }
-          }
+          // DSH 0.3: mark the fork as a side conversation so the sidebar never
+          // lists it as an ordinary conversation. The old blank-session
+          // fallback is gone because `create` cannot produce a side child.
+          // Without a local cut, let the Host choose the latest completed
+          // turn; a truly blank conversation answers `session/fork-unavailable`.
+          childId = await ctx.sessions.fork(boundary.atSeq === undefined
+            ? { sessionId, origin: 'side' }
+            : { sessionId, atSeq: boundary.atSeq, origin: 'side' })
         } catch (error) {
+          if (boundary.atSeq === undefined && forkFailureCode(error) === 'session/fork-unavailable') {
+            notify('info', t('toast.noContext'))
+            return undefined
+          }
           notify('error', describeForkFailure(error))
           return undefined
         }
@@ -819,7 +755,7 @@ window.__ModuleLoader__.load({
           notify('info', t('toast.sessionSwitched'))
           return undefined
         }
-        const reference = ctx.sessions.retain(childId, { source: SOURCE })
+        const reference = ctx.sessions.retain(childId, { source: SOURCE, facets: { conversation: true } })
         let movedDraft = false
         try {
           await reference.ready
@@ -835,7 +771,7 @@ window.__ModuleLoader__.load({
           notify('error', t('toast.failed', { reason: messageOf(error) }))
           return undefined
         }
-        const address = addressOf(childId, quietTurn)
+        const address = addressOf(childId)
         pending.set(address, reference)
         if (mounted() !== sessionId) {
           pending.delete(address)
@@ -926,14 +862,23 @@ window.__ModuleLoader__.load({
               pending.delete(address)
             } else {
               try {
-                reference = ctx.sessions.retain(childId, { source: SOURCE, signal })
+                reference = ctx.sessions.retain(childId, {
+                  source: SOURCE, signal, facets: { conversation: true },
+                })
               } catch (error) {
                 // A failure is a frame, not a throw: the tab shows its reason.
                 yield { ok: false, error: { code: 'session/not-found', message: messageOf(error) } }
                 return
               }
             }
+            // DSH 0.3 folds inherited history inside Conversation assembly.
+            // Retaining the conversation facet is also what feeds the Chat view.
+            const conversation = ctx.uiConversation.binding(reference.binding)
+            signal.addEventListener('abort', () => {
+              conversation.setInheritedHistoryFolded(false)
+            }, { once: true })
             try {
+              conversation.setInheritedHistoryFolded(true)
               yield { ok: true, value: { reference } }
               await waitForAbort(signal)
             } finally {
@@ -1110,32 +1055,6 @@ window.__ModuleLoader__.load({
         }, h(SideAskGlyph, { size: 15 })))
     }
 
-    /**
-     * The fork's inherited Turns stay out of the tab: the side ask opens on an
-     * empty page while the model still carries the full context. One scoped rule
-     * hides every Turn the fork copied; Turns the side ask creates itself are
-     * numbered after them and stay visible.
-     */
-    function SideAskQuietTurns({ turns, scope }) {
-      React.useEffect(() => {
-        if (typeof document === 'undefined' || turns < 1) return
-        const selectors = []
-        for (let turn = 1; turn <= turns; turn += 1) {
-          selectors.push(`[data-side-ask-scope="${scope}"] [data-chat-turn="${turn}"]`)
-        }
-        selectors.push(`[data-side-ask-scope="${scope}"] [data-chat-history]`)
-        // The turn rail is chrome outside the transcript rows; its marks all
-        // point at hidden Turns, so it would only show dead navigation.
-        selectors.push(`[data-side-ask-scope="${scope}"] div:has(> nav[aria-label])`)
-        const style = document.createElement('style')
-        style.setAttribute('data-dsh-side-ask-quiet', scope)
-        style.textContent = `${selectors.join(',')}{display:none !important}`
-        document.head.appendChild(style)
-        return () => { style.remove() }
-      }, [turns, scope])
-      return null
-    }
-
     /** The side-ask tab body: bind the child reference, then host its Conversation. */
     function SideAskTabBody(props) {
       const { useResource, useTabInfo, SessionProvider, renderSlot, t } = props
@@ -1144,12 +1063,6 @@ window.__ModuleLoader__.load({
       const contentId = tab === undefined ? undefined : tab.contentId
       const resource = useResource(typeof contentId === 'string' ? contentId : '')
       const scope = typeof contentId === 'string' ? parseAddress(contentId) : undefined
-      const quiet = typeof contentId === 'string' ? quietTurnOf(contentId) : 0
-      const hiding = quiet >= 1 && scope !== undefined
-      const [shown, setShown] = React.useState(!hiding)
-      React.useEffect(() => {
-        if (!shown) setShown(true)
-      }, [shown])
       if (contentId === undefined) return null
       if (resource === undefined || resource.value === undefined) {
         const reason = resource !== undefined && resource.failure !== undefined
@@ -1162,9 +1075,7 @@ window.__ModuleLoader__.load({
         className: 'dsh-side-ask-body',
         'data-side-ask-body': '',
         'data-side-ask-scope': scope,
-        style: hiding && !shown ? { visibility: 'hidden' } : undefined,
       },
-      hiding ? h(SideAskQuietTurns, { turns: quiet, scope }) : null,
       h(SessionProvider, { session: resource.value.reference },
         renderSlot(ASK_SLOT, {})))
     }
@@ -1197,7 +1108,7 @@ window.__ModuleLoader__.load({
 
     /**
      * The tab's Conversation body, rendered through the shipped content factory.
-     * The hero is never used: a side ask has no welcome home, only the empty
+     * The hero is never used: a side ask has no welcome home, only the folded
      * transcript and the composer.
      */
     function SideAskConversation(props) {
@@ -1252,7 +1163,7 @@ window.__ModuleLoader__.load({
     return {
       inject: [
         'sessions', 'resources', 'sidebarRight', 'sidebarRightTabs',
-        'slots', 'locale', 'shortcuts', 'uiWorkspace',
+        'slots', 'locale', 'shortcuts', 'uiWorkspace', 'uiConversation',
       ],
 
       /**
